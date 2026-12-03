@@ -982,7 +982,7 @@ function AdminUsers({ users, reqs, logs, detected, selected, setSelected, cursor
         <ResetPassword user={u} />
         {u.role!=="admin" && <UserExportBox user={u} />}
         <MonthlySummary reqs={uReqs} logs={uLogsVis} detected={uDet} cursor={cursor} setCursor={setCursor} showCompare />
-        <AdminUserWorklogs user={u} logs={uLogsVis} detected={uDet} reload={reload} />
+        <AdminUserWorklogs user={u} logs={uLogsVis} detected={uDet} reload={reload} cursor={cursor} setCursor={setCursor} />
         <AdminUserAbsences user={u} reload={reload} />
         <div className="card">
           <h3>Storico richieste</h3>
@@ -1111,7 +1111,7 @@ function ResetPassword({ user }) {
 }
 
 // Modifica/eliminazione delle ore di un dipendente da parte dell'admin.
-function AdminUserWorklogs({ user, logs, detected, reload }) {
+function AdminUserWorklogs({ user, logs, detected, reload, cursor, setCursor }) {
   const [f, setF] = useState(null); // registrazione in modifica o nuova giornata
   const [err, setErr] = useState("");
 
@@ -1132,7 +1132,11 @@ function AdminUserWorklogs({ user, logs, detected, reload }) {
   };
   const remove = async (l) => { if(!confirm("Eliminare questa registrazione del dipendente?"))return; try { await api.del(`/api/worklogs/${l.id}`); reload(); } catch(e){ alert(e.message); } };
 
-  const sorted = [...logs].sort((a,b)=> iso(a.data)<iso(b.data)?1:-1);
+  // Elenco limitato al mese selezionato (stesso mese del riepilogo sopra), per non scorrere tutto lo storico.
+  const meseKey = `${cursor.getFullYear()}-${String(cursor.getMonth()+1).padStart(2,"0")}`;
+  const sorted = [...logs]
+    .filter(l => iso(l.data).slice(0,7) === meseKey)
+    .sort((a,b)=> iso(a.data)<iso(b.data)?1:-1);
 
   return (
     <div className="card">
@@ -1140,6 +1144,7 @@ function AdminUserWorklogs({ user, logs, detected, reload }) {
         <h3>Ore registrate del dipendente</h3>
         <button className="btn primary tiny" onClick={startNew}>+ Inserisci giornata</button>
       </div>
+      <MonthNav cursor={cursor} setCursor={setCursor} />
       <p className="muted small">Puoi inserire una giornata dimenticata (anche di un giorno passato), correggere o eliminare. Le ore finiscono sul dipendente e nell'export, non sull'account admin.</p>
       {f && (
         <div className="card formcard editcard">
@@ -1167,7 +1172,7 @@ function AdminUserWorklogs({ user, logs, detected, reload }) {
           <div className="rowend"><button className="btn ghost" onClick={cancel}>Annulla</button><button className="btn primary" onClick={save}>{f.id ? "Salva modifiche" : "Salva giornata"}</button></div>
         </div>
       )}
-      {sorted.length===0 && <div className="empty">Nessuna registrazione ore.</div>}
+      {sorted.length===0 && <div className="empty">Nessuna registrazione in {MESI[cursor.getMonth()]} {cursor.getFullYear()}.</div>}
       <div className="list">
         {sorted.map(l=>{
           const det = detected.find(x=>iso(x.data)===iso(l.data));
