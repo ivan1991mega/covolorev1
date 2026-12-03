@@ -147,7 +147,7 @@ function Auth({ onLogin, theme, toggleTheme }) {
       <button className="btn ghost tiny themebtn corner" onClick={toggleTheme} title={theme==="dark"?"Modalità chiara":"Modalità scura"}>{theme==="dark"?"☀":"☾"}</button>
       <div className="authcard">
         <div className="brand">
-          <span className="brandmark">◷</span>
+          <Logo theme={theme} className="logo logo-auth" />
           <div><h1>Gestione ore</h1><p className="muted">Presenze · permessi · ferie · assenze</p></div>
         </div>
         <div className="tabs">
@@ -1358,10 +1358,15 @@ function AdminDetected({ users, logs, detected, reload }) {
 // ============================================================
 //  COMPONENTI CONDIVISI
 // ============================================================
+// Logo aziendale: versione nera su sfondo chiaro, bianca su sfondo scuro.
+function Logo({ theme, className }) {
+  return <img className={className} src={theme === "dark" ? "/logo-dark-bg.svg" : "/logo-light-bg.svg"} alt="Covolo" />;
+}
+
 function Header({ me, onLogout, right, theme, toggleTheme }) {
   return (
     <header className="topbar">
-      <div className="brand small"><span className="brandmark">◷</span><strong>Gestione ore</strong></div>
+      <div className="brand small"><Logo theme={theme} className="logo logo-header" /><strong>Gestione ore</strong></div>
       <div className="topright">{right}
         <button className="btn ghost tiny themebtn" onClick={toggleTheme} title={theme==="dark"?"Modalità chiara":"Modalità scura"}>{theme==="dark"?"☀":"☾"}</button>
         <div className="whoami"><div className="avatar">{initials(me.name)}</div><span className="hidemobile">{me.name}</span></div>
@@ -1573,6 +1578,9 @@ select,input,textarea,option{ color:var(--ink); }
 .brand{ display:flex; gap:12px; align-items:center; margin-bottom:22px; }
 .brand.small{ margin:0; gap:8px; }
 .brandmark{ font-size:26px; color:var(--accent); }
+.logo{ display:block; width:auto; }
+.logo-auth{ height:34px; }
+.logo-header{ height:24px; }
 .brand h1{ margin:0; font-size:22px; letter-spacing:-.02em; }
 .tabs{ display:flex; gap:6px; background:var(--bg); padding:4px; border-radius:12px; margin-bottom:18px; }
 .tab{ flex:1; border:0; background:transparent; padding:9px; border-radius:9px; cursor:pointer; font-weight:600; color:var(--muted); font-size:14px; }
