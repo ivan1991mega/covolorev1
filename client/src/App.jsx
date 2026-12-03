@@ -961,6 +961,9 @@ function AdminUsers({ users, reqs, logs, detected, selected, setSelected, cursor
     const u = users.find(x=>x.id===selected);
     if (!u) return <button className="btn ghost" onClick={()=>setSelected(null)}>← Tutti gli utenti</button>;
     const uReqs = reqs.filter(r=>r.user_id===u.id);
+    // Storico richieste limitato al mese selezionato: include le richieste che toccano quel mese.
+    const meseKeyReq = `${cursor.getFullYear()}-${String(cursor.getMonth()+1).padStart(2,"0")}`;
+    const uReqsMese = uReqs.filter(r => iso(r.data_inizio).slice(0,7) <= meseKeyReq && iso(r.data_fine).slice(0,7) >= meseKeyReq);
     const uLogs = logs.filter(w=>w.user_id===u.id);
     const uDet = detected.filter(d=>d.user_id===u.id);
     const giorniLog = new Set(uLogs.map(l => iso(l.data)));
@@ -986,8 +989,9 @@ function AdminUsers({ users, reqs, logs, detected, selected, setSelected, cursor
         <AdminUserAbsences user={u} reload={reload} />
         <div className="card">
           <h3>Storico richieste</h3>
-          {uReqs.length===0 && <div className="empty">Nessuna richiesta.</div>}
-          <div className="list">{uReqs.map(r=>(
+          <MonthNav cursor={cursor} setCursor={setCursor} />
+          {uReqsMese.length===0 && <div className="empty">Nessuna richiesta in {MESI[cursor.getMonth()]} {cursor.getFullYear()}.</div>}
+          <div className="list">{uReqsMese.map(r=>(
             <div key={r.id} className="reqrow"><span className="pill" style={{background:TIPI[r.tipo].bg,color:TIPI[r.tipo].color}}>{TIPI[r.tipo].label}</span>
               <div className="reqmain"><div className="reqtitle">{describeReq(r)}</div></div>
               <span className="pill" style={{background:STATI[r.stato].bg,color:STATI[r.stato].color}}>{STATI[r.stato].label}</span></div>
