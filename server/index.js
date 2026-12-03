@@ -11,7 +11,12 @@ import { sendMail } from "./mailer.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || "cambia-questa-chiave-in-produzione";
+// Niente valore di default: senza un segreto reale i token sarebbero firmabili da chiunque.
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET || JWT_SECRET.length < 16) {
+  console.error("JWT_SECRET mancante o troppo corto (minimo 16 caratteri): imposta la variabile d'ambiente e riavvia.");
+  process.exit(1);
+}
 
 app.use(cors());
 app.use(express.json());
@@ -19,22 +24,37 @@ app.use(express.json());
 // ---------- Helpers ----------
 function sign(user) {
   return jwt.sign(
-    { id: user.id, role: user.role, name: user.name, email: user.email },
+    { id: user.id, name: user.name, email: user.email },
     JWT_SECRET,
     { expiresIn: "30d" }
   );
 }
 
-function auth(req, res, next) {
+// Il ruolo e lo stato dell'account vengono riletti dal database a ogni richiesta:
+// un declassamento o una disattivazione hanno effetto subito, senza aspettare la scadenza del token.
+async function auth(req, res, next) {
   const h = req.headers.authorization || "";
   const token = h.startsWith("Bearer ") ? h.slice(7) : null;
   if (!token) return res.status(401).json({ error: "Non autenticato." });
+  let payload;
   try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
+    payload = jwt.verify(token, JWT_SECRET);
   } catch {
-    res.status(401).json({ error: "Sessione scaduta, effettua di nuovo l'accesso." });
+    return res.status(401).json({ error: "Sessione scaduta, effettua di nuovo l'accesso." });
   }
+  let u;
+  try {
+    const { rows } = await pool.query("SELECT id, name, email, role, stato FROM users WHERE id=$1", [payload.id]);
+    u = rows[0];
+  } catch (e) {
+    console.error(e);
+    return res.status(500).json({ error: "Errore di autenticazione." });
+  }
+  if (!u || (u.stato && u.stato !== "attivo")) {
+    return res.status(401).json({ error: "Sessione non valida, effettua di nuovo l'accesso." });
+  }
+  req.user = { id: u.id, name: u.name, email: u.email, role: u.role };
+  next();
 }
 
 function adminOnly(req, res, next) {
@@ -59,6 +79,47 @@ function todayItaly() {
 function isTodayItaly(v) {
   const d = (v instanceof Date) ? v.toISOString().slice(0,10) : String(v).slice(0,10);
   return d === todayItaly();
+}
+
+// Componenti data/ora di un istante, lette nel fuso italiano (indipendente dal fuso del server).
+function romeParts(d) {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Rome", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(d).map(x => [x.type, x.value])
+  );
+  return { y: Number(p.year), mo: Number(p.month), d: Number(p.day), h: Number(p.hour), mi: Number(p.minute) };
+}
+
+// ---------- Validazione input ----------
+const isISODate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + "T00:00:00Z"));
+const isHHMM = (s) => typeof s === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+
+// Controlla le date e gli orari di una richiesta di permesso/ferie/assenza/malattia.
+function validaRichiesta({ mode, dataInizio, dataFine, oraInizio, oraFine }) {
+  if (!isISODate(dataInizio)) return "Data di inizio non valida.";
+  if (mode === "giorni") {
+    if (!isISODate(dataFine)) return "Data di fine non valida.";
+    if (dataFine < dataInizio) return "La data di fine non può precedere quella di inizio.";
+  } else {
+    if (!isHHMM(oraInizio) || !isHHMM(oraFine)) return "Orario non valido.";
+    if (oraFine <= oraInizio) return "L'ora di fine deve essere successiva a quella di inizio.";
+  }
+  return null;
+}
+
+// Controlla una registrazione ore (quella del dipendente o quella corretta dall'admin).
+function validaWorklog({ data, inizio, fine, pausa, ore, straordinari }) {
+  if (!isISODate(data)) return "Data non valida.";
+  if (!isHHMM(inizio) || !isHHMM(fine)) return "Orario di entrata o uscita non valido.";
+  if (fine <= inizio) return "L'uscita deve essere successiva all'entrata.";
+  const p = Number(pausa || 0);
+  if (!Number.isFinite(p) || p < 0 || p > 720) return "Pausa non valida.";
+  const o = Number(ore), s = Number(straordinari || 0);
+  if (!Number.isFinite(o) || !Number.isFinite(s) || o < 0 || s < 0) return "Ore non valide.";
+  if (o + s > 24) return "Ore totali oltre il limite di 24 ore.";
+  return null;
 }
 
 // ============================================================
@@ -135,6 +196,8 @@ app.post("/api/requests", auth, async (req, res) => {
   const { tipo, mode, dataInizio, dataFine, oraInizio, oraFine, note } = req.body;
   if (!["permesso", "ferie", "assenza", "malattia"].includes(tipo)) return res.status(400).json({ error: "Tipo non valido." });
   if (!["ore", "giorni"].includes(mode)) return res.status(400).json({ error: "Modalità non valida." });
+  const errore = validaRichiesta({ mode, dataInizio, dataFine, oraInizio, oraFine });
+  if (errore) return res.status(400).json({ error: errore });
   const df = mode === "giorni" ? dataFine : dataInizio;
   try {
     const { rows } = await pool.query(
@@ -182,6 +245,12 @@ app.put("/api/requests/:id", auth, async (req, res) => {
     if (!canEdit(r)) return res.status(400).json({ error: "Modificabile solo se in attesa e futura." });
 
     const { tipo, mode, dataInizio, dataFine, oraInizio, oraFine, note } = req.body;
+    if (!["permesso", "ferie", "assenza", "malattia"].includes(tipo)) return res.status(400).json({ error: "Tipo non valido." });
+    if (!["ore", "giorni"].includes(mode)) return res.status(400).json({ error: "Modalità non valida." });
+    const errore = validaRichiesta({ mode, dataInizio, dataFine, oraInizio, oraFine });
+    if (errore) return res.status(400).json({ error: errore });
+    // Il dipendente non può spostare una propria richiesta nel passato.
+    if (dataInizio < todayItaly()) return res.status(400).json({ error: "Non puoi spostare una richiesta in una data passata." });
     const df = mode === "giorni" ? dataFine : dataInizio;
     const { rows: upd } = await pool.query(
       `UPDATE requests SET tipo=$1, mode=$2, data_inizio=$3, data_fine=$4, ora_inizio=$5, ora_fine=$6, note=$7
@@ -230,7 +299,8 @@ app.post("/api/requests/:id/decide", auth, adminOnly, async (req, res) => {
     const tipoLabel = { permesso: "Permesso", ferie: "Ferie", assenza: "Assenza", malattia: "Malattia" }[r.tipo];
     const esito = { approvata: "APPROVATA", respinta: "RESPINTA", in_attesa: "rimessa IN ATTESA" }[stato];
     const subject = `Aggiornamento richiesta ${tipoLabel}`;
-    const body = `Ciao ${u.name}, la tua richiesta di ${tipoLabel.toLowerCase()} del ${String(r.data_inizio).slice(0,10)} è stata ${esito}.`;
+    const dataTxt = toISO(r.data_inizio).split("-").reverse().join("/");
+    const body = `Ciao ${u.name}, la tua richiesta di ${tipoLabel.toLowerCase()} del ${dataTxt} è stata ${esito}.`;
 
     await pool.query(
       "INSERT INTO messages (user_id, subject, body) VALUES ($1,$2,$3)",
@@ -242,6 +312,41 @@ app.post("/api/requests/:id/decide", auth, adminOnly, async (req, res) => {
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Errore nella decisione." });
+  }
+});
+
+// Admin: registra a nome di un dipendente un'assenza (di default malattia).
+// È già approvata, quindi compare subito nel riepilogo e nell'export Excel.
+app.post("/api/admin/users/:id/requests", auth, adminOnly, async (req, res) => {
+  const userId = Number(req.params.id);
+  const { tipo = "malattia", mode, dataInizio, dataFine, oraInizio, oraFine, note } = req.body || {};
+  if (!["permesso", "ferie", "assenza", "malattia"].includes(tipo)) return res.status(400).json({ error: "Tipo non valido." });
+  if (!["ore", "giorni"].includes(mode)) return res.status(400).json({ error: "Modalità non valida." });
+  const errore = validaRichiesta({ mode, dataInizio, dataFine, oraInizio, oraFine });
+  if (errore) return res.status(400).json({ error: errore });
+  const df = mode === "giorni" ? dataFine : dataInizio;
+  try {
+    const { rows: us } = await pool.query("SELECT id, name, email FROM users WHERE id=$1", [userId]);
+    const u = us[0];
+    if (!u) return res.status(404).json({ error: "Utente non trovato." });
+    const { rows } = await pool.query(
+      `INSERT INTO requests (user_id, tipo, mode, data_inizio, data_fine, ora_inizio, ora_fine, note, stato, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'approvata',$9) RETURNING *`,
+      [userId, tipo, mode, dataInizio, df, mode === "ore" ? oraInizio : null, mode === "ore" ? oraFine : null,
+       (note || "").trim(), req.user.id]
+    );
+    const tipoLabel = { permesso: "Permesso", ferie: "Ferie", assenza: "Assenza", malattia: "Malattia" }[tipo];
+    const periodo = mode === "ore"
+      ? `${dataInizio} (${oraInizio}-${oraFine})`
+      : (dataInizio === df ? dataInizio : `dal ${dataInizio} al ${df}`);
+    const subject = `${tipoLabel} registrata dall'amministratore`;
+    const body = `Ciao ${u.name}, l'amministratore ha registrato a tuo nome una richiesta di ${tipoLabel.toLowerCase()} per ${periodo}.`;
+    await pool.query("INSERT INTO messages (user_id, subject, body) VALUES ($1,$2,$3)", [userId, subject, body]);
+    sendMail(u.email, subject, body).catch(() => {});
+    res.json(rows[0]);
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Errore nel salvataggio dell'assenza." });
   }
 });
 
@@ -259,7 +364,8 @@ function roundQuarter(hhmm) {
   return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
 }
 function hhmmFromDate(d) {
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const p = romeParts(d);
+  return `${String(p.h).padStart(2, "0")}:${String(p.mi).padStart(2, "0")}`;
 }
 
 const PAUSA_FISSA_MIN = 150; // durata fissa della pausa pranzo
@@ -307,7 +413,8 @@ async function chiudiTimbratura(p, fineDate, extra = {}) {
   const oreTotali = minuti / 60;
   const oreNormali = Math.min(oreTotali, 8);
   const straordinari = Math.max(0, oreTotali - 8);
-  const dataISO = `${entrata.getFullYear()}-${String(entrata.getMonth()+1).padStart(2,"0")}-${String(entrata.getDate()).padStart(2,"0")}`;
+  const pe = romeParts(entrata);
+  const dataISO = `${pe.y}-${String(pe.mo).padStart(2,"0")}-${String(pe.d).padStart(2,"0")}`;
   const cantiere = !!extra.cantiere;
   const nomeCantiere = cantiere ? String(extra.nomeCantiere || "").trim() : "";
   const already = await pool.query(
@@ -484,6 +591,8 @@ app.post("/api/worklogs", auth, async (req, res) => {
     return res.status(403).json({ error: "Puoi registrare le ore solo per la giornata di oggi. Le giornate passate può modificarle solo l'amministratore." });
   }
   const nomeCant = cantiere ? String(nomeCantiere || "").trim() : "";
+  const errore = validaWorklog({ data, inizio, fine, pausa, ore, straordinari });
+  if (errore) return res.status(400).json({ error: errore });
   try {
     if (targetId !== req.user.id) {
       const owner = await pool.query("SELECT id FROM users WHERE id=$1", [targetId]);
@@ -529,6 +638,8 @@ app.put("/api/worklogs/:id", auth, async (req, res) => {
     if (req.user.role !== "admin" && !isTodayItaly(data)) {
       return res.status(403).json({ error: "Puoi impostare solo la data di oggi." });
     }
+    const errore = validaWorklog({ data, inizio, fine, pausa, ore, straordinari });
+    if (errore) return res.status(400).json({ error: errore });
     const clash = await pool.query(
       "SELECT 1 FROM worklogs WHERE user_id=$1 AND data=$2 AND id<>$3",
       [w.user_id, data, req.params.id]
@@ -572,25 +683,57 @@ app.delete("/api/worklogs/:id", auth, async (req, res) => {
 //  RILEVAZIONI (ore rilevate dall'admin)
 // ============================================================
 // ============================================================
-//  RICALCOLO STRAORDINARI (una tantum, solo admin)
-//  Ricalcola ore e straordinari per tutte le registrazioni che hanno inizio e fine validi.
-//  Chiamare una volta: POST /api/admin/ricalcola-straordinari
+//  RICALCOLO STRAORDINARI (solo admin)
+//  Stessa formula usata dal client (calcFromTimes): ore fino a 8, il resto è straordinario.
+//  Di default è solo un'anteprima: non modifica nulla e mostra quante registrazioni
+//  cambierebbero. Per applicare le correzioni: POST /api/admin/ricalcola-straordinari?conferma=1
 // ============================================================
+function calcolaOreStraord(inizio, fine, pausa) {
+  if (!isHHMM(inizio) || !isHHMM(fine)) return null;
+  const [hi, mi] = inizio.split(":").map(Number);
+  const [hf, mf] = fine.split(":").map(Number);
+  let min = (hf * 60 + mf) - (hi * 60 + mi) - Number(pausa || 0);
+  if (min < 0) min = 0;
+  const tot = min / 60;
+  return {
+    ore: Math.round(Math.min(tot, 8) * 100) / 100,
+    straordinari: Math.round(Math.max(0, tot - 8) * 100) / 100,
+  };
+}
+
 app.post("/api/admin/ricalcola-straordinari", auth, adminOnly, async (req, res) => {
+  const applica = req.query.conferma === "1";
   try {
     const { rows } = await pool.query(
-      "SELECT id, inizio, fine, pausa FROM worklogs WHERE inizio IS NOT NULL AND inizio != '' AND fine IS NOT NULL AND fine != ''"
+      "SELECT id, data, inizio, fine, pausa, ore, straordinari FROM worklogs WHERE inizio IS NOT NULL AND inizio != '' AND fine IS NOT NULL AND fine != ''"
     );
-    let aggiornati = 0;
+    const differenze = [];
     for (const w of rows) {
-      const calc = calcolaOreStraord(w.inizio, w.fine, w.pausa, null, null);
-      await pool.query(
-        "UPDATE worklogs SET ore=$1, straordinari=$2, updated_at=now() WHERE id=$3",
-        [calc.ore, calc.straordinari, w.id]
-      );
-      aggiornati++;
+      const calc = calcolaOreStraord(w.inizio, w.fine, w.pausa);
+      if (!calc) continue;
+      const oreAttuali = Number(w.ore || 0), strAttuali = Number(w.straordinari || 0);
+      if (Math.abs(calc.ore - oreAttuali) > 0.005 || Math.abs(calc.straordinari - strAttuali) > 0.005) {
+        differenze.push({ id: w.id, data: toISO(w.data), prima: { ore: oreAttuali, straordinari: strAttuali }, dopo: calc });
+      }
     }
-    res.json({ ok: true, aggiornati, messaggio: `Ricalcolate ${aggiornati} registrazioni.` });
+    if (applica) {
+      for (const d of differenze) {
+        await pool.query(
+          "UPDATE worklogs SET ore=$1, straordinari=$2, updated_at=now() WHERE id=$3",
+          [d.dopo.ore, d.dopo.straordinari, d.id]
+        );
+      }
+    }
+    res.json({
+      ok: true,
+      applicato: applica,
+      verificate: rows.length,
+      differenze: differenze.length,
+      esempi: differenze.slice(0, 50),
+      messaggio: applica
+        ? `Corrette ${differenze.length} registrazioni su ${rows.length}.`
+        : `Anteprima: ${differenze.length} registrazioni su ${rows.length} cambierebbero. Nessuna modifica effettuata.`,
+    });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Errore nel ricalcolo." });

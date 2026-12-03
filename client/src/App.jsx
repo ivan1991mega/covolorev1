@@ -32,7 +32,8 @@ const STATI = {
 };
 
 // ---------- utilità ----------
-const todayISO = () => new Date().toISOString().slice(0, 10);
+// "Oggi" nel fuso italiano, come il server (toISOString userebbe UTC e sbaglierebbe tra 00:00 e 01:00/02:00).
+const todayISO = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const iso = (v) => {
   if (!v) return "";
   if (v instanceof Date) {
@@ -982,6 +983,7 @@ function AdminUsers({ users, reqs, logs, detected, selected, setSelected, cursor
         {u.role!=="admin" && <UserExportBox user={u} />}
         <MonthlySummary reqs={uReqs} logs={uLogsVis} detected={uDet} cursor={cursor} setCursor={setCursor} showCompare />
         <AdminUserWorklogs user={u} logs={uLogsVis} detected={uDet} reload={reload} />
+        <AdminUserAbsences user={u} reload={reload} />
         <div className="card">
           <h3>Storico richieste</h3>
           {uReqs.length===0 && <div className="empty">Nessuna richiesta.</div>}
@@ -1187,6 +1189,76 @@ function AdminUserWorklogs({ user, logs, detected, reload }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// Registrazione di assenze e malattie a nome del dipendente, da parte dell'admin.
+// Sono approvate subito e finiscono nel riepilogo e nell'export Excel.
+function AdminUserAbsences({ user, reload }) {
+  const nuova = () => ({ tipo:"malattia", mode:"giorni", dataInizio:todayISO(), dataFine:todayISO(), oraInizio:"09:00", oraFine:"13:00", note:"" });
+  const [f, setF] = useState(null);
+  const [err, setErr] = useState("");
+
+  const save = async () => {
+    setErr("");
+    try {
+      await api.post(`/api/admin/users/${user.id}/requests`, f);
+      setF(null); reload();
+    } catch (e) { setErr(e.message); }
+  };
+
+  return (
+    <div className="card">
+      <div className="rowbetween">
+        <h3>Assenze e malattie</h3>
+        {!f && <button className="btn primary tiny" onClick={()=>{ setErr(""); setF(nuova()); }}>+ Registra assenza</button>}
+      </div>
+      <p className="muted small">Registra una malattia o un'altra assenza a nome del dipendente. Viene approvata subito e compare nel riepilogo e nell'Excel.</p>
+      {f && (
+        <div className="card formcard editcard">
+          <div className="editbanner">Nuova assenza per {user.name}</div>
+          <div className="grid3">
+            <label className="field"><span>Tipo</span>
+              <select value={f.tipo} onChange={e=>setF({...f,tipo:e.target.value})}>
+                <option value="malattia">Malattia</option>
+                <option value="assenza">Assenza</option>
+                <option value="permesso">Permesso</option>
+                <option value="ferie">Ferie</option>
+              </select>
+            </label>
+            <label className="field"><span>Modalità</span>
+              <select value={f.mode} onChange={e=>setF({...f,mode:e.target.value})}>
+                <option value="giorni">Giornaliera</option>
+                <option value="ore">Oraria</option>
+              </select>
+            </label>
+            <label className="field"><span>{f.mode==="giorni" ? "Dal" : "Data"}</span>
+              <input type="date" value={f.dataInizio} onChange={e=>setF({...f,dataInizio:e.target.value})} />
+            </label>
+          </div>
+          {f.mode==="giorni" ? (
+            <div className="grid3">
+              <label className="field"><span>Al</span>
+                <input type="date" value={f.dataFine} min={f.dataInizio} onChange={e=>setF({...f,dataFine:e.target.value})} />
+              </label>
+            </div>
+          ) : (
+            <div className="grid3">
+              <label className="field"><span>Dalle</span><input type="time" value={f.oraInizio} onChange={e=>setF({...f,oraInizio:e.target.value})} /></label>
+              <label className="field"><span>Alle</span><input type="time" value={f.oraFine} onChange={e=>setF({...f,oraFine:e.target.value})} /></label>
+            </div>
+          )}
+          <label className="field"><span>Note (facoltative)</span>
+            <textarea rows={2} value={f.note} onChange={e=>setF({...f,note:e.target.value})} />
+          </label>
+          {err && <div className="alert">{err}</div>}
+          <div className="rowend">
+            <button className="btn ghost" onClick={()=>{ setErr(""); setF(null); }}>Annulla</button>
+            <button className="btn primary" onClick={save}>Registra</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

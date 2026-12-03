@@ -107,17 +107,24 @@ export async function initDb() {
 
   // Migrazione: stato account (attivo / in_attesa / rifiutato). I vecchi account restano attivi.
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS stato TEXT DEFAULT 'attivo';`);
-  // Seed admin se il database è vuoto.
+  // Chi ha registrato un'assenza per conto del dipendente (admin). Nullo per le richieste dei dipendenti.
+  await pool.query(`ALTER TABLE requests ADD COLUMN IF NOT EXISTS created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;`);
+
+  // Seed admin se il database è vuoto. Nessuna password predefinita: va impostata ADMIN_PASSWORD.
   const { rows } = await pool.query("SELECT COUNT(*)::int AS n FROM users");
   if (rows[0].n === 0) {
-    const adminEmail = process.env.ADMIN_EMAIL || "admin@azienda.it";
-    const adminPw = process.env.ADMIN_PASSWORD || "admin";
-    const hash = await bcrypt.hash(adminPw, 10);
-    await pool.query(
-      "INSERT INTO users (name, email, pw_hash, role) VALUES ($1, $2, $3, 'admin')",
-      ["Amministratore", adminEmail, hash]
-    );
-    console.log(`✓ Admin iniziale creato: ${adminEmail} / ${adminPw}`);
+    const adminEmail = process.env.ADMIN_EMAIL;
+    const adminPw = process.env.ADMIN_PASSWORD;
+    if (!adminEmail || !adminPw || adminPw.length < 8) {
+      console.error("Nessun utente nel database: imposta ADMIN_EMAIL e ADMIN_PASSWORD (minimo 8 caratteri) e riavvia per creare l'amministratore.");
+    } else {
+      const hash = await bcrypt.hash(adminPw, 10);
+      await pool.query(
+        "INSERT INTO users (name, email, pw_hash, role) VALUES ($1, $2, $3, 'admin')",
+        ["Amministratore", adminEmail, hash]
+      );
+      console.log(`✓ Admin iniziale creato: ${adminEmail}`);
+    }
   }
 
   // Promuovi l'utente specifico ad amministratore (una tantum).
